@@ -1,0 +1,8 @@
+{
+  "name": "Two-way demo: camera looking down one road at a crossing",
+  "phases": ["north-south", "east-west"],
+  "zones": [
+    {"name": "southbound queue", "phase": "north-south", "polygon": [[0.05, 0.45], [0.48, 0.45], [0.48, 1.0], [0.05, 1.0]]},
+    {"name": "eastbound queue", "phase": "east-west", "polygon": [[0.52, 0.45], [0.95, 0.45], [0.95, 1.0], [0.52, 1.0]]}
+  ]
+}
