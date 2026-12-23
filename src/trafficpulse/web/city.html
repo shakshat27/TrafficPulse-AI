@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrafficPulse city</title>
+<style>
+:root{--bg:#101418;--panel:#181e24;--ink:#e8edf2;--dim:#93a1ae;--line:#2a333c;--ok:#35c27a;--bad:#ff5a4f;--amber:#ffb629}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+header{padding:18px 24px 10px;max-width:1360px;margin:auto}h1{font-size:22px;margin:0 0 4px}p{margin:0;color:var(--dim);max-width:75ch}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px}
+button,input{font:inherit}button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:7px 13px;cursor:pointer}
+button:hover{border-color:var(--dim)}button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);color:#101418;border-color:var(--ink)}button.evil[aria-pressed=true]{background:var(--bad);border-color:var(--bad);color:#1a0402}
+label{color:var(--dim);display:flex;gap:8px;align-items:center}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:12px 24px 28px;max-width:1360px;margin:auto}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}h2{font-size:16px;margin:0 0 8px}
+canvas{width:100%;display:block;border-radius:6px;background:#0c1013}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 0}dt{color:var(--dim);font-size:13px}dd{margin:0;font-size:clamp(16px,2.2vw,22px);font-variant-numeric:tabular-nums}
+dd.ok{color:var(--ok)}dd.bad{color:var(--bad)}#off{display:none;color:var(--bad);margin-top:8px}
+@media(max-width:600px){main{grid-template-columns:1fr;padding:12px}header{padding:14px 12px 6px}}
+</style>
+<header><h1>TrafficPulse city</h1><p>The same cars and the same controller drive both cities. In the first, every junction has the safety board. In the second, the controller drives the lamps directly.</p>
+<div class="bar" id="who" role="group" aria-label="Controller"></div>
+<div class="bar"><label>Traffic <input id="demand" type="range" min="0.4" max="2.4" step="0.1"></label><label>Speed <input id="speed" type="range" min="0" max="40" step="1"></label><button id="reset">Start over</button></div>
+<div id="off" role="status">The simulation has stopped. Start it again with: trafficpulse city</div></header>
+<main><section><h2>With safety boards</h2><canvas id="with"></canvas><dl id="d-with"></dl></section>
+<section><h2>Without safety boards</h2><canvas id="without"></canvas><dl id="d-without"></dl></section></main>
+<script>
+const $=i=>document.getElementById(i),D={N:[0,-1],S:[0,1],E:[1,0],W:[-1,0]},H=["N","S","E","W"],C={G:"#35c27a",Y:"#ffb629",R:"#ff5a4f"};
+const flash={with:{},without:{}},last={with:null,without:null};
+const set=o=>fetch("/set",{method:"POST",body:JSON.stringify(o)}).catch(()=>{});
+$("demand").oninput=e=>set({demand:+e.target.value});$("speed").oninput=e=>set({speed:+e.target.value});$("reset").onclick=()=>set({reset:true});
+function draw(id,c){const cv=$(id),w=cv.clientWidth,r=devicePixelRatio||1,g=w/(c.cols+.6),h=g*(c.rows+.6);cv.style.height=h+"px";cv.width=w*r;cv.height=h*r;
+const x=cv.getContext("2d");x.scale(r,r);const P=j=>[(j%c.cols+.8)*g,(Math.floor(j/c.cols)+.8)*g],rw=g*.2;
+x.fillStyle="#20282f";for(let i=0;i<c.cols;i++)x.fillRect((i+.8)*g-rw/2,0,rw,h);for(let i=0;i<c.rows;i++)x.fillRect(0,(i+.8)*g-rw/2,w,rw);
+const dot=(px,py,col)=>{x.fillStyle=col;x.beginPath();x.arc(px,py,Math.max(1.6,g*.024),0,7);x.fill()};
+const side=(d,o)=>[-D[d][1]*o,D[d][0]*o];
+for(const [j,d,f] of c.roads){const [a,b]=P(j),q=.16+(1-f)*.76,[sx,sy]=side(d,rw*.25);dot(a-D[d][0]*g*q+sx,b-D[d][1]*g*q+sy,"#8fb7ff")}
+c.queues.forEach((q,j)=>{const [a,b]=P(j);H.forEach((d,k)=>{const [sx,sy]=side(d,rw*.25);for(let i=0;i<Math.min(q[k],14);i++)dot(a-D[d][0]*g*(.15+i*.055)+sx,b-D[d][1]*g*(.15+i*.055)+sy,"#ffd9a0")});
+const l=c.lamps[j],s=g*.05;if(last[id]&&id=="without"&&last[id][j]!=l)flash[id][j]=performance.now();
+const age=performance.now()-(flash[id][j]||-1e9);if(age<500){x.strokeStyle=`rgba(255,90,79,${1-age/500})`;x.lineWidth=3;x.beginPath();x.arc(a,b,g*(.14+age/500*.16),0,7);x.stroke()}
+x.fillStyle="#0c1013";x.fillRect(a-rw/2,b-rw/2,rw,rw);x.fillStyle=C[l[0]];x.fillRect(a-s/2,b-rw/2,s,rw);x.fillStyle=C[l[1]];x.fillRect(a-rw/2,b-s/2,rw,s)});last[id]=c.lamps}
+function facts(id,c){const bad=c.conflicts>0,n=v=>v.toLocaleString("en");$("d-"+id).innerHTML=`<div><dt>Dangerous switches</dt><dd class="${bad?"bad":"ok"}">${n(c.conflicts)}</dd></div><div><dt>Average delay</dt><dd>${c.delay} s</dd></div><div><dt>Cars waiting</dt><dd>${n(c.waiting)}</dd></div>`}
+let built=false;async function tick(){try{const s=await(await fetch("/state")).json();$("off").style.display="none";
+if(!built){built=true;for(const [k,v] of Object.entries(s.controllers)){const b=document.createElement("button");b.textContent=v[0].toUpperCase()+v.slice(1);b.dataset.k=k;if(k=="hostile"||k=="starver"||k=="dead")b.className="evil";b.onclick=()=>set({controller:k});$("who").append(b)}$("demand").value=s.demand;$("speed").value=s.speed}
+for(const b of $("who").children)b.setAttribute("aria-pressed",b.dataset.k==s.controller);for(const k in s.cities){draw(k,s.cities[k]);facts(k,s.cities[k])}}catch(e){$("off").style.display="block"}setTimeout(tick,120)}tick();
+</script></html>

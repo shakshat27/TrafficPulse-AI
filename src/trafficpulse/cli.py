@@ -109,6 +109,53 @@ def run(
           f"camera-lost steps {stats.camera_lost}, frozen frames {stats.frozen}, board-silent steps {stats.board_silent}")
 
 
+@app.command()
+def city(port: int = 8090, controller: str = typer.Option("pressure", help="fixed, pressure, hostile, starver or dead"),
+         demand: float = typer.Option(1.2, help="Cars entering the city per second"),
+         browser: bool = typer.Option(True, help="Open the page in your browser")) -> None:
+    """Live 25-junction city in the browser: the same controller with and without the safety boards."""
+    import webbrowser
+
+    from .city import CONTROLLERS
+    from .cityweb import Show, serve
+
+    if controller not in CONTROLLERS:
+        raise typer.BadParameter(f"controller must be one of {sorted(CONTROLLERS)}")
+    try:
+        server = serve(port, Show(controller, demand))
+    except OSError as e:
+        raise typer.BadParameter(f"cannot use port {port} ({e.strerror}); try --port {port + 1}")
+    print(f"TrafficPulse city: http://127.0.0.1:{port}  (Ctrl+C to stop)")
+    if browser:
+        webbrowser.open(f"http://127.0.0.1:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+@app.command()
+def prove(phases: int = typer.Option(2, min=2, max=4), step_ms: int = 1000, max_states: int = 5_000_000) -> None:
+    """Check the real Arduino sketch in every state it can reach, whatever the PC sends."""
+    from .prove import prove_sketch
+
+    try:
+        r = prove_sketch(phases, step_ms, max_states)
+    except (FileNotFoundError, ValueError) as e:
+        raise typer.BadParameter(str(e))
+    print(f"{r['states']:,} states, {r['transitions']:,} steps checked in {r['seconds']} s")
+    print(f"longest green {r['longest_green_ms'] / 1000:g} s, longest red {r['longest_red_ms'] / 1000:g} s")
+    if r["proven"]:
+        print(f"PROVEN for {phases} phases: with messages arriving on a {step_ms} ms grid, nothing the PC sends breaks a rule.")
+        return
+    limit = r["violation"] == "state limit reached"
+    print("NOT FINISHED: no rule broken so far, but not every state was visited. This is not a proof."
+          if limit else f"RULE BROKEN: {r['violation']}")
+    raise typer.Exit(3 if limit else 1)
+
+
 @app.command("check-config")
 def check_config(config: Path = DEFAULT_CONFIG) -> None:
     """Validate a junction config file."""

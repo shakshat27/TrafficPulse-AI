@@ -30,7 +30,19 @@ python -m venv .venv
 .venv\Scripts\trafficpulse demo
 ```
 
-**3. Compare it with fixed-time signals** (takes about a minute):
+**3. Watch a hostile AI try to crash a city.** This opens your browser on two identical cities, one with the safety boards and one without. Switch controllers with the buttons, and press Ctrl+C in the terminal to stop.
+
+```powershell
+.venv\Scripts\trafficpulse city --controller hostile
+```
+
+**4. Check the safety rules yourself.** This compiles the real Arduino sketch and tries every possible message in every state it can reach (a few seconds, plus compiling the first time):
+
+```powershell
+.venv\Scripts\trafficpulse prove --phases 3
+```
+
+**5. Compare it with fixed-time signals** (takes about a minute):
 
 ```powershell
 .venv\Scripts\trafficpulse eval
@@ -117,11 +129,12 @@ The demo stops by itself. **To stop** `run`, press Ctrl+C in the terminal. A con
 .venv\Scripts\python -m pytest -q
 ```
 
-94 tests. They include compiling the real Arduino sketch for the PC and checking that it behaves exactly like the Python model.
+112 tests. They include compiling the real Arduino sketch for the PC and checking that it behaves exactly like the Python model.
 
 ## Good to know
 
 - **In simulation, average delay is 10 to 33% lower** than with the better of two well-tuned fixed plans, in all six traffic scenarios. In three of them the unluckiest vehicle waits longer. These numbers compare policies; they don't predict real savings.
+- **The safety logic is proven for 2 and 3 phases**, for messages arriving on a 0.5 s (2 phases) or 1 s (3 phases) grid. 4 phases is too large to finish. This covers the program, not the wiring. See [CHANGELOG.md](CHANGELOG.md).
 - **The safety rules are on the Nano**: at least 7 s of green, 3 s yellow, 2 s all red, at most 60 s of green while others wait. The PC can't override them.
 - **Missing for real use:** pedestrian signals, a hardware conflict monitor, and cover for board resets, when the lights go dark.
 

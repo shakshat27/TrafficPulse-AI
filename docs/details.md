@@ -79,6 +79,15 @@ everything that is stored or timed, but only a run on a Nano can confirm the AVR
 The simulator, demo and runtime all use the same twin, so what the eval
 measures is the rule set the board runs.
 
+### Every reachable state
+
+`firmware/host/prove.cpp` includes the sketch and walks through all the states it can reach, one step at a time.
+At each step the PC may stay silent, send a heartbeat or request any phase. After each step it reads the
+lamp pins and checks the rules. Times count in whole steps, so the result holds for messages on that grid.
+`src/trafficpulse/prove.py` does the same with the Python model and also reports the messages that lead to a fault.
+
+The longest possible red is above the 120 s limit because a change already under way has to finish first.
+
 ## Does adaptive control help? (offline eval)
 
 `trafficpulse eval` runs a queueing simulator of one intersection. It uses Poisson
