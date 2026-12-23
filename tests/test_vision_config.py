@@ -80,6 +80,7 @@ def test_example_config_loads():
         ({"phases": ["a"], "zones": []}, "2 to 4"),
         ({"phases": ["a", "b"], "zones": [{"name": "z", "phase": "c", "polygon": SQUARE}]}, "unknown phase"),
         ({"phases": ["a", "b"], "zones": [{"name": "z", "phase": "a", "polygon": SQUARE}]}, "no zone"),
+        ({"phases": ["a", "b"], "zones": [{"name": "z", "phase": p, "polygon": SQUARE} for p in "ab"]}, "same name"),
     ],
 )
 def test_bad_configs(data, msg):

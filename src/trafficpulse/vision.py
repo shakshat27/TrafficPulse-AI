@@ -113,7 +113,9 @@ class Tracker:
         return self.confirmed()
 
     def confirmed(self) -> list[Track]:
-        return [t for t in self.tracks if t.hits >= self.min_hits and t.misses == 0]
+        # Includes tracks missed in the last few frames: a queued car must not vanish
+        # from the count, and end its green, because of one missed detection.
+        return [t for t in self.tracks if t.hits >= self.min_hits]
 
 
 @dataclass

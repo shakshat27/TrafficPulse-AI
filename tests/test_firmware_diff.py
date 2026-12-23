@@ -1,9 +1,10 @@
 """Differential test: the real Arduino sketch, compiled for the PC against a fake
 Arduino API (firmware/host), vs the Python twin (SimulatedBoard).
 
-Both get the same fuzzed byte stream, one chunk per 100 ms step, and must
-produce identical lamps and identical serial output at every step. Needs a C++
-compiler: `pip install ziglang` (used here) or g++/clang++ on PATH; skipped if
+Both get the same fuzzed byte stream and the same uneven loop times, and must
+produce identical lamps and identical serial output after every loop. The harness
+also checks the lamps at every digitalWrite. The flood tests run the sketch alone on
+a simulated 9600-baud line with 64-byte buffers. Needs a C++ compiler: `pip install ziglang` (used here) or g++/clang++ on PATH; skipped if
 none is found.
 """
 
@@ -19,7 +20,7 @@ from trafficpulse import protocol
 from trafficpulse.link import SimulatedBoard
 
 ROOT = Path(__file__).resolve().parents[1]
-STEP = 100
+WRAP = 2**32  # millis() is 32 bits
 
 
 def _compiler() -> list[str] | None:
@@ -44,7 +45,7 @@ def build(tmp_path_factory):
     exes = {}
     for n in (2, 3, 4):
         exe = out / f"fw{n}.exe"
-        cmd = cxx + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{ROOT / 'firmware' / 'host'}",
+        cmd = cxx + ["-std=gnu++11", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{ROOT / 'firmware' / 'host'}",
                      f"-DNUM_PHASES={n}", "-o", str(exe), str(ROOT / "firmware" / "host" / "harness.cpp")]
         r = subprocess.run(cmd, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
@@ -52,12 +53,8 @@ def build(tmp_path_factory):
     return exes
 
 
-def escape(b: bytes) -> str:
-    return b.decode("latin-1").replace("\\", "\\\\").replace("\n", "\\n")
-
-
-def fuzz_script(n: int, steps: int, seed: int) -> list[bytes]:
-    """One chunk of PC->board bytes per step. Mostly valid traffic with long
+def fuzz_bytes(n: int, steps: int, seed: int) -> list[bytes]:
+    """One chunk of PC->board bytes per loop. Mostly valid traffic with long
     silences, plus every kind of damage a serial line can do."""
     rng = random.Random(seed)
     seq = 0
@@ -81,12 +78,13 @@ def fuzz_script(n: int, steps: int, seed: int) -> list[bytes]:
         if r < 0.10:
             if rng.random() < 0.15:
                 want = rng.randrange(n)
-            seq = (seq + 1) % 10000
-            line = protocol.request(seq, want) if rng.random() < 0.8 else protocol.heartbeat(seq)
+            seq = (seq + 1) % 10000 if rng.random() < 0.98 else rng.choice([65535, 65536, 99999, 100000, 100001])
+            # frame(), not request(): that one wraps the number before the board can
+            line = protocol.frame("REQ", seq, want) if rng.random() < 0.8 else protocol.frame("HB", seq)
             d = rng.random()
             if d < 0.05:  # flip a byte
                 i = rng.randrange(len(line) - 1)
-                line = line[:i] + bytes([rng.randrange(32, 127)]) + line[i + 1:]
+                line = line[:i] + bytes([rng.randrange(256)]) + line[i + 1:]
             elif d < 0.08:  # truncated
                 line = line[: rng.randrange(1, len(line))]
             elif d < 0.10:  # CRLF
@@ -113,38 +111,103 @@ def fuzz_script(n: int, steps: int, seed: int) -> list[bytes]:
     return chunks
 
 
-def run_python(n: int, chunks: list[bytes]) -> list[str]:
-    b = SimulatedBoard(n)
+def fuzz_script(n: int, steps: int, seed: int) -> list[tuple[int, bytes]]:
+    """(ms since the last loop, bytes) per loop: mostly 100 ms, so that timers are hit
+    exactly on their limits, with stretches of uneven steps, so that they are not."""
+    rng = random.Random(seed + 1000)
     out = []
-    for c in chunks:
-        b.write(c)
-        b.step(STEP)
-        lamps = "".join(b.seq.lamps())
-        tx = b"".join(b.tx).decode().replace("\n", "|")
-        b.tx.clear()
-        out.append(f"{b.seq.now} {lamps} {tx}".rstrip())
+    even = True
+    for chunk in fuzz_bytes(n, steps, seed):
+        if rng.random() < 0.005:
+            even = not even
+        out.append((100 if even else rng.choice([1, 7, 33, 99, 100, 101, 250, 499, 501, 1300]), chunk))
     return out
 
 
-def run_firmware(exe: Path, chunks: list[bytes]) -> list[str]:
-    stdin = "\n".join(escape(c) for c in chunks) + "\n"
-    r = subprocess.run([str(exe)], input=stdin.encode("latin-1"), capture_output=True, check=True)
+def run_python(n: int, script: list[tuple[int, bytes]]) -> list[str]:
+    b = SimulatedBoard(n)
+    out = []
+    for dt, chunk in script:
+        b.write(chunk)
+        b.step(dt)
+        out.append(f"{b.seq.now % WRAP} {''.join(b.seq.lamps())} {b.read(b.in_waiting).decode().replace(chr(10), '|')}".rstrip())
+    return out
+
+
+def run_firmware(exe: Path, script: list[tuple[int, bytes]], start: int = 0) -> list[str]:
+    stdin = "".join(f"{dt} {chunk.hex()}\n" for dt, chunk in script)
+    r = subprocess.run([str(exe), str(start)], input=stdin.encode(), capture_output=True, check=True, timeout=60)
     return [line.rstrip() for line in r.stdout.decode().splitlines()]
+
+
+def assert_same(exe: Path, n: int, script: list[tuple[int, bytes]], start: int = 0) -> list[str]:
+    py = run_python(n, script)
+    fw = run_firmware(exe, script, start)
+    assert len(fw) == len(py)
+    for i, (a, b) in enumerate(zip(py, fw)):
+        assert a == b, f"loop {i} differs:\n  python   {a}\n  firmware {b}"
+    # The twin never prints these, so the comparison above already rules them out.
+    assert not any(c in line.split()[1] for line in fw for c in "?!"), "a head was dark or showed two colours"
+    return fw
 
 
 @pytest.mark.parametrize("n", [2, 3, 4])
 @pytest.mark.parametrize("seed", range(3))
 def test_firmware_matches_python_twin(build, n, seed):
-    chunks = fuzz_script(n, 36_000, seed * 10 + n)  # one hour per run
-    # the harness reads one line per step; a literal newline inside a chunk is escaped
-    py = run_python(n, chunks)
-    fw = run_firmware(build[n], chunks)
-    assert len(fw) == len(py)
-    for i, (a, b) in enumerate(zip(py, fw)):
-        assert a == b, f"step {i} (t={(i + 1) * STEP} ms) differs:\n  python   {a}\n  firmware {b}"
-    assert "?" not in "".join(fw), "a signal head had zero or two lamps lit"
+    # seed 0 starts at power-up; the others start shortly before millis() wraps
+    start = 0 if seed == 0 else WRAP - 600_000 * seed
+    fw = assert_same(build[n], n, fuzz_script(n, 36_000, seed * 10 + n), start)  # over an hour per run
     # the run must actually exercise both modes and every phase
     joined = "\n".join(fw)
     assert ",A," in joined and ",F," in joined
     for p in range(n):
         assert any(line.split()[1][p] == "G" for line in fw)
+
+
+def test_heartbeat_after_a_silence_does_not_revive_an_old_request(build):
+    """Phase 0 is asked for once, the PC dies, fallback moves on to phase 1, and
+    then a restarted PC sends a bare heartbeat: phase 1 must keep its green."""
+    script = [(3000, b""), (100, protocol.request(1, 0)), (4000, b""), (21000, b""), (3000, b""), (2000, b""),
+              (8000, protocol.heartbeat(2)), (100, b""), (100, b"")]
+    fw = assert_same(build[2], 2, script)
+    assert [line.split()[1] for line in fw[-4:]] == ["RG"] * 4
+
+
+def test_maximum_red_is_served_on_the_exact_millisecond(build):
+    """The PC alternates phases 0 and 1 and never asks for 2, which turns overdue
+    120 s after power-up, in the middle of a green the PC wants to keep."""
+    script = [(100, protocol.request(k, (k // 250) % 2)) for k in range(1, 1300)]
+    lamps = [line.split()[1] for line in assert_same(build[3], 3, script)]
+    assert lamps[1198] in ("GRR", "RGR") and "Y" in lamps[1199]  # loop 1200 is at 120.0 s
+
+
+def test_maximum_green_ends_on_the_exact_millisecond(build):
+    script = [(100, protocol.request(k, 0)) for k in range(1, 700)]  # the PC never lets go of phase 0
+    lamps = [line.split()[1] for line in assert_same(build[2], 2, script)]
+    assert lamps[29] == "GR" and lamps[628] == "GR" and lamps[629] == "YR"  # green from 3.0 s to 63.0 s
+
+
+def test_silence_of_one_full_millis_wrap_stays_in_fallback(build):
+    quiet = [WRAP // 215] * 214
+    script = [(3000, b""), (100, protocol.heartbeat(1))] + [(dt, b"") for dt in quiet + [WRAP - sum(quiet)]]
+    fw = assert_same(build[2], 2, script)
+    assert ",A," in fw[1] and not any(",A," in line for line in fw[2:])
+
+
+@pytest.mark.parametrize("n", [2, 4])
+@pytest.mark.parametrize("message", [protocol.heartbeat(1), protocol.request(1, 0), b"x", b"$"])
+def test_a_pc_that_never_stops_sending_cannot_freeze_the_lamps(build, n, message):
+    r = subprocess.run([str(build[n]), "0", "flood", "400", message.hex()], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout[-200:]
+    *changes, end = r.stdout.splitlines()
+    assert "?" not in r.stdout and "!" not in r.stdout
+    _, longest, output = end.split(" ", 2)
+    assert int(longest) == 0  # nothing in loop() waits for the serial port
+    for line in output.split("|")[:-1]:
+        protocol.parse_status(line)  # every status is whole
+    times = [int(c.split()[0]) for c in changes]
+    lamps = [c.split()[1] for c in changes]
+    assert len(times) > 8 * 3 / 2
+    for t0, t1, lit in zip(times[1:], times[2:], lamps[1:]):
+        limit = 60_000 if "G" in lit else 3_000 if "Y" in lit else 2_000
+        assert t1 - t0 <= limit + 5, f"{lit} for {t1 - t0} ms"

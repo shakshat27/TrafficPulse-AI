@@ -76,7 +76,7 @@ def run(junction: Junction, minutes: float = 10, rates: list[float] | None = Non
     last = [None]
 
     def tick(ms: int) -> None:
-        board.advance(ms, step=ms)
+        board.advance(ms)
         s = board.seq.status()
         key = (s["mode"], s["phase"], s["interval"])
         if key != last[0]:

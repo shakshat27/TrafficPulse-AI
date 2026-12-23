@@ -7,6 +7,11 @@ driven by the same Sequencer the firmware runs. The policy sees the queue
 through a noisy camera: it only sees the first `zone_capacity` vehicles,
 misses some, and now and then counts a phantom.
 
+Arrivals are drawn before the run from their own random streams, so every policy
+faces exactly the same vehicles for a given seed. After `duration` no more vehicles
+arrive and the queues are run down, so the delay of every vehicle counts, including
+those a policy left waiting at the end of the hour.
+
 The defaults (2.0 s headway, 2 s start-up loss, 2 s of yellow used) are
 textbook values for a model, not calibrated to any real junction.
 """
@@ -44,6 +49,7 @@ class Camera:
 @dataclass
 class SimConfig:
     duration: float = 3600.0
+    max_drain: float = 3600.0  # longest time allowed for running the queues down afterwards
     dt: float = 0.5
     decide_every: float = 1.0
     headway: float = 2.0
@@ -63,7 +69,7 @@ class Result:
     p95_delay: float
     max_delay: float
     max_queue: int
-    left_in_queue: int
+    left_in_queue: int  # at `duration`, before the queues are run down
     max_red_wait: float
     switches: int
 
@@ -83,15 +89,30 @@ def _poisson(rng: random.Random, lam: float) -> int:
         k += 1
 
 
+def traffic(approaches: list[Approach], cfg: SimConfig, seed: int) -> list[list[list[float]]]:
+    """Arrival times per approach and time step. Depends on nothing but the arguments."""
+    out = []
+    for i, a in enumerate(approaches):
+        rng = random.Random(f"{seed}/arrivals/{i}")
+        steps = []
+        for k in range(math.ceil(cfg.duration / cfg.dt)):
+            t = k * cfg.dt
+            steps.append(sorted(t + rng.random() * cfg.dt for _ in range(_poisson(rng, a.rate(t) * cfg.dt))))
+        out.append(steps)
+    return out
+
+
 def simulate(approaches: list[Approach], num_phases: int, policy: Policy, cfg: SimConfig | None = None, seed: int = 0) -> Result:
     cfg = cfg or SimConfig()
-    rng = random.Random(seed)
+    vehicles = traffic(approaches, cfg, seed)
+    rng = random.Random(f"{seed}/camera")
     seq = Sequencer(num_phases, cfg.timing)
     queues = [deque() for _ in approaches]
     tokens = [0.0 for _ in approaches]
     recent: list[deque] = [deque() for _ in approaches]  # arrival times, for the gap detector
     delays: list[float] = []
-    arrived = 0
+    arrived = sum(len(step) for steps in vehicles for step in steps)
+    left = 0
     max_queue = 0
     switches = 0
     last_green_phase = None
@@ -100,14 +121,15 @@ def simulate(approaches: list[Approach], num_phases: int, policy: Policy, cfg: S
     step_ms = int(cfg.dt * 1000)
     next_decision = 0.0
     t = 0.0
+    k = 0
 
-    while t < cfg.duration:
+    while t < cfg.duration or (any(queues) and t < cfg.duration + cfg.max_drain):
+        in_hour = t < cfg.duration
         # 1. arrivals
         for i, a in enumerate(approaches):
-            for _ in range(_poisson(rng, a.rate(t) * cfg.dt)):
-                queues[i].append(t + rng.random() * cfg.dt)
-                recent[i].append(t)
-                arrived += 1
+            if in_hour:
+                queues[i].extend(vehicles[i][k])
+                recent[i].extend(vehicles[i][k])
             while recent[i] and recent[i][0] < t - cfg.gap:
                 recent[i].popleft()
 
@@ -135,12 +157,13 @@ def simulate(approaches: list[Approach], num_phases: int, policy: Policy, cfg: S
         lamps = seq.lamps()
         green_phase = st["phase"] if st["interval"] == "G" else None
         if green_phase is not None and green_phase != last_green_phase:
-            if last_green_phase is not None:
+            if last_green_phase is not None and in_hour:
                 switches += 1
             last_green_phase = green_phase
         for p in range(num_phases):
             if lamps[p] == "R":
-                max_red = max(max_red, t - red_start[p])
+                if in_hour:
+                    max_red = max(max_red, t - red_start[p])
             else:
                 red_start[p] = t
 
@@ -158,19 +181,24 @@ def simulate(approaches: list[Approach], num_phases: int, policy: Policy, cfg: S
                 tokens[i] -= 1
             if not queues[i]:
                 tokens[i] = min(tokens[i], 1.0)  # free flow: no banking of unused capacity
-        max_queue = max(max_queue, max(len(q) for q in queues))
+        if in_hour:
+            max_queue = max(max_queue, max(len(q) for q in queues))
+            left = sum(len(q) for q in queues)
         t += cfg.dt
+        k += 1
 
+    departed = len(delays)
+    delays += [t - a for q in queues for a in q]  # never served: at least this long
     delays.sort()
     return Result(
         policy=policy.name,
         arrived=arrived,
-        departed=len(delays),
+        departed=departed,
         mean_delay=round(mean(delays), 2) if delays else 0.0,
         p95_delay=round(delays[int(0.95 * (len(delays) - 1))], 1) if delays else 0.0,
         max_delay=round(delays[-1], 1) if delays else 0.0,
         max_queue=max_queue,
-        left_in_queue=sum(len(q) for q in queues),
+        left_in_queue=left,
         max_red_wait=round(max_red, 1),
         switches=switches,
     )

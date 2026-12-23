@@ -1,11 +1,14 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from trafficpulse import config, demo, sequencer
 from trafficpulse.link import BoardLink, SimulatedBoard
 from trafficpulse.policies import Actuated, Adaptive, FixedTime, Greedy, Observation, webster
 from trafficpulse.runtime import Controller, run_video
-from trafficpulse.sim import SCENARIOS, SimConfig, simulate
+from trafficpulse.evaluate import busiest_flows, critical_flows, paired
+from trafficpulse.sim import SCENARIOS, Approach, Camera, SimConfig, const, simulate, traffic
 from trafficpulse.vision import Box
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,8 +57,44 @@ def test_sim_conserves_vehicles_and_adaptive_beats_naive_fixed():
     a = simulate(approaches, phases, Adaptive(), cfg, seed=1)
     f = simulate(approaches, phases, FixedTime(greens=[25.0]), cfg, seed=1)
     for r in (a, f):
-        assert r.arrived == r.departed + r.left_in_queue
+        assert r.arrived == r.departed  # the queues are run down after the hour
     assert a.mean_delay < f.mean_delay
+
+
+def test_every_policy_meets_the_same_vehicles():
+    approaches, phases, _ = SCENARIOS["surge"]
+    cfg = SimConfig(duration=1800)
+    arrived = {simulate(approaches, phases, p, cfg, seed=5).arrived for p in (FixedTime(), Greedy(), Actuated(), Adaptive())}
+    assert arrived == {sum(len(s) for steps in traffic(approaches, cfg, 5) for s in steps)}
+    # camera noise has its own random stream
+    blind = SimConfig(duration=1800, camera=Camera(detect_p=0.5, phantom_rate=0.5))
+    assert traffic(approaches, blind, 5) == traffic(approaches, cfg, 5)
+
+
+def test_vehicles_left_waiting_count_in_the_delay():
+    # Phase 0 is never left while the PC holds it, except for the board's own limits,
+    # so phase 1 builds a queue far beyond what its short greens can clear.
+    class Hold(Actuated):
+        def decide(self, o):
+            return 0
+
+    approaches = [Approach("N", 0, const(0.01)), Approach("E", 1, const(0.1))]
+    r = simulate(approaches, 2, Hold(), SimConfig(duration=600, max_drain=0), seed=1)
+    assert r.left_in_queue == r.arrived - r.departed > 20
+    drained = simulate(approaches, 2, Hold(), SimConfig(duration=600), seed=1)
+    assert drained.left_in_queue == r.left_in_queue and drained.departed == drained.arrived
+    assert drained.mean_delay > r.mean_delay
+
+
+def test_design_flows_and_paired_interval():
+    approaches, phases, _ = SCENARIOS["surge"]
+    ns, ew = busiest_flows(approaches, phases)
+    assert (ns, ew) == (pytest.approx(0.08), pytest.approx(0.22))
+    assert critical_flows(approaches, phases)[1] == pytest.approx(0.085)
+    two_lanes = [Approach("N", 0, const(0.4), lanes=2), Approach("E", 1, const(0.1))]
+    assert critical_flows(two_lanes, 2) == [pytest.approx(0.2), pytest.approx(0.1)]
+    d, ci = paired([float(i) for i in range(10)], [i + 1.0 for i in range(10)])
+    assert (d, ci) == (-1.0, 0.0)
 
 
 def test_sim_is_deterministic_per_seed():
@@ -77,7 +116,7 @@ def test_camera_loss_stops_requests_and_board_falls_back():
     ctl = Controller(j, lambda f: [] if f is None else [Box(0.2, 0.8, 0.3, 0.9, "car", 0.9)], Adaptive(), BoardLink(board))
     fps = 5.0
     frames = [0] * 100  # 20 s of camera
-    run_video(ctl, frames, fps, on_tick=lambda ms: board.advance(ms, step=ms))
+    run_video(ctl, frames, fps, on_tick=board.advance)
     assert board.seq.mode == "A"
     sent = ctl.link.seq
     # camera dies: the loop keeps stepping, but no frames arrive
@@ -93,7 +132,7 @@ def test_camera_loss_stops_requests_and_board_falls_back():
 
 def test_firmware_constants_match_python_model():
     ino = (ROOT / "firmware" / "trafficpulse_nano" / "trafficpulse_nano.ino").read_text(encoding="utf-8")
-    found = dict(re.findall(r"const unsigned long (\w+_MS) = (\d+);", ino))
+    found = dict(re.findall(r"const uint32_t (\w+_MS) = (\d+);", ino))
     for name in ["MIN_GREEN_MS", "MAX_GREEN_MS", "YELLOW_MS", "ALL_RED_MS", "FIXED_GREEN_MS", "MAX_RED_MS",
                  "HEARTBEAT_TIMEOUT_MS", "STARTUP_ALL_RED_MS"]:
         assert int(found[name]) == getattr(sequencer, name), name

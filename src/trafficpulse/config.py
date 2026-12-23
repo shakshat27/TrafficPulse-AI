@@ -37,6 +37,8 @@ def parse(data: dict) -> Junction:
         zones.append(Zone(z["name"], phases.index(phase), [tuple(p) for p in z["polygon"]]))
     if not zones:
         raise ValueError("config: at least one zone is needed")
+    if len({z.name for z in zones}) < len(zones):
+        raise ValueError("config: two zones have the same name")  # arrivals are counted by zone name
     served = {z.phase for z in zones}
     missing = [phases[i] for i in range(len(phases)) if i not in served]
     if missing:

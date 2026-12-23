@@ -3,7 +3,8 @@
 PC -> board   $REQ,<seq>,<phase>*<cs>\\n      request a phase; also the heartbeat
               $HB,<seq>*<cs>\\n               heartbeat only (keep adaptive mode)
 board -> PC   $STA,<seq>,<mode>,<phase>,<interval>,<elapsed_ms>*<cs>\\n
-              sent after every valid message and every 500 ms
+              sent in answer to valid messages (one answer per
+              board loop, however many arrived) and every 500 ms
               mode: A adaptive | F fallback; interval: G | Y | R
 
 <cs> is the XOR of every character between '$' and '*', as two uppercase hex

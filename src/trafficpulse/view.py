@@ -12,7 +12,7 @@ def draw(frame, controller):
     out = frame.copy()
     h, w = out.shape[:2]
     j = controller.junction
-    status = controller.link.last_status
+    status = controller.signal
     for z in j.zones:
         pts = np.array([[int(x * w), int(y * h)] for x, y in z.polygon], np.int32)
         lamp = "R"

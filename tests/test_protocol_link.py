@@ -74,3 +74,30 @@ def test_board_alive_window():
     board.step(100)
     link.poll(now=10.0)
     assert link.board_alive(11.0) and not link.board_alive(13.0)
+
+
+def test_status_line_arriving_in_pieces_is_read_whole():
+    class Port:
+        buf = b""
+
+        @property
+        def in_waiting(self):
+            return len(self.buf)
+
+        def read(self, n):
+            out, self.buf = self.buf[:n], self.buf[n:]
+            return out
+
+    port = Port()
+    link = BoardLink(port)
+    line = protocol.status_frame(3, {"mode": "A", "phase": 1, "interval": "G", "elapsed_ms": 1200})
+    for cut in range(1, len(line)):
+        port.buf = line[:cut]
+        assert link.poll(now=0.0) is None
+        port.buf = line[cut:]
+        assert link.poll(now=float(cut)).elapsed_ms == 1200
+    assert link.bad_lines == 0
+    port.buf = b"x" * 500  # noise that never ends a line does not pile up
+    link.poll(now=0.0)
+    port.buf = line
+    assert link.poll(now=0.0).seq == 3 and link.bad_lines == 1

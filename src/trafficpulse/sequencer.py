@@ -2,7 +2,7 @@
 
 This is a line-for-line Python model of firmware/trafficpulse_nano/trafficpulse_nano.ino,
 so the simulator and the tests exercise the exact rules the hardware enforces.
-`tests/test_firmware_sync.py` checks that the timing constants match the sketch.
+`tests/test_firmware_diff.py` runs both on the same input and requires identical behaviour.
 
 The PC never switches lights directly. It only *requests* a phase. The
 sequencer decides when a change is allowed:
@@ -18,7 +18,7 @@ sequencer decides when a change is allowed:
 * at power-up it shows all red for STARTUP_ALL_RED, then starts phase 0 in fixed-time mode.
 
 Only one phase is ever green or yellow at a time; every other phase is red.
-All times are integer milliseconds, as on the board.
+All times are integer milliseconds, as on the board (which counts modulo 2**32).
 """
 
 from __future__ import annotations
@@ -81,11 +81,13 @@ class Sequencer:
         """A valid request message from the PC (also counts as a heartbeat)."""
         if not 0 <= phase < self.n:
             return False
-        self.last_msg = self.now
+        self.on_heartbeat()
         self.requested = phase
         return True
 
     def on_heartbeat(self) -> None:
+        if self.mode == FALLBACK:
+            self.requested = None  # a request from before the silence is out of date
         self.last_msg = self.now
 
     # ------------------------------------------------------------ clock

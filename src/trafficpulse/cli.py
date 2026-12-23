@@ -16,7 +16,7 @@ DEFAULT_CONFIG = Path("config/two-way.json")
 
 @app.command()
 def eval() -> None:
-    """Compare signal policies in the traffic simulator (offline, ~20 s)."""
+    """Compare signal policies in the traffic simulator (offline, about a minute)."""
     from .evaluate import main
 
     raise typer.Exit(main())
@@ -38,7 +38,7 @@ def demo(config: Path = DEFAULT_CONFIG, minutes: float = 5.0, policy: str = "act
 
 @app.command()
 def run(
-    source: str = typer.Option("0", help="Camera index, or a video file path."),
+    source: str = typer.Option("0", help="Camera index, stream URL (rtsp://...), or a video file path."),
     config: Path = DEFAULT_CONFIG,
     port: str = typer.Option(None, help="Serial port of the board, e.g. COM5. Omit for a simulated board."),
     weights: str = typer.Option("yolo11n.pt", help="Ultralytics weights; downloaded on first use."),
@@ -49,11 +49,21 @@ def run(
     import cv2
 
     from .link import BoardLink, SimulatedBoard
-    from .runtime import Controller, run_live, run_video
+    from .runtime import Controller, PacedClip, run_live, run_video
     from .view import draw
     from .vision import YoloDetector
 
     j = cfg.load(config)
+    live = source.isdigit() or "://" in source
+    chosen = _policy(policy)
+    cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
+    if not cap.isOpened():
+        raise typer.BadParameter(f"cannot open video source {source!r}")
+    if show:
+        try:
+            cv2.namedWindow("TrafficPulse")
+        except cv2.error:
+            raise typer.BadParameter("this OpenCV build cannot open windows (opencv-python-headless); use --no-show")
     detector = YoloDetector(weights)
     board = None
     if port:
@@ -62,10 +72,8 @@ def run(
         board = SimulatedBoard(j.num_phases)
         link = BoardLink(board)
         print("No --port: using a simulated board.")
-    ctl = Controller(j, detector, _policy(policy), link)
-    cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
-    if not cap.isOpened():
-        raise typer.BadParameter(f"cannot open video source {source!r}")
+    ctl = Controller(j, detector, chosen, link)
+    tick = board.advance if board else None
 
     def view(frame, c):
         if not show:
@@ -74,29 +82,31 @@ def run(
         return (cv2.waitKey(1) & 0xFF) != ord("q")
 
     try:
-        if source.isdigit():
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not live and not 1 <= fps <= 240:  # missing or nonsense in the file header
+            print(f"The file gives no usable frame rate ({fps:g}); assuming 25 fps.")
+            fps = 25.0
+        if live:
             def read():
                 ok, frame = cap.read()
-                if board:
-                    board.advance(50, step=50)
                 return frame if ok else None
-            stats = run_live(ctl, read, view)
+            stats = run_live(ctl, read, view, on_tick=tick)
+        elif port:  # a real board keeps real time, so the clip must too
+            stats = run_live(ctl, PacedClip(cap, fps), view)
         else:
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-
             def frames():
                 while True:
                     ok, frame = cap.read()
                     if not ok:
                         return
                     yield frame
-            tick = (lambda ms: board.advance(ms, step=ms)) if board else None
             stats = run_video(ctl, frames(), fps, on_tick=tick, show=view)
     finally:
         cap.release()
-        cv2.destroyAllWindows()
+        if show:
+            cv2.destroyAllWindows()
     print(f"frames {stats.frames}, decisions {stats.decisions}, requests {stats.requests}, "
-          f"camera-lost steps {stats.camera_lost}, board-silent steps {stats.board_silent}")
+          f"camera-lost steps {stats.camera_lost}, frozen frames {stats.frozen}, board-silent steps {stats.board_silent}")
 
 
 @app.command("check-config")
